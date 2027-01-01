@@ -17,6 +17,11 @@ static constexpr int MAX_LEVEL = 15;
 // Owns the Bluetooth controller. All radio work runs in its own task.
 class LightbarHub : public Component {
  public:
+  struct Command {
+    uint8_t op;
+    int8_t step;
+  };
+
   void setup() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
@@ -24,22 +29,21 @@ class LightbarHub : public Component {
   void set_send_time(uint32_t ms) { this->send_time_ = ms; }
   uint32_t get_send_time() const { return this->send_time_; }
 
-  void toggle_power() { this->queue_(OP_POWER, 0); }
+  void toggle_power() {
+    const Command cmd{OP_POWER, 0};
+    this->queue_(&cmd, 1);
+  }
   // Absolute level. The first frame saturates at the minimum without being shown, the second applies the level.
   void set_level(uint8_t op, int level) {
-    this->queue_(op, -16);
-    this->queue_(op, level);
+    const Command cmds[2] = {{op, -16}, {op, (int8_t) level}};
+    this->queue_(cmds, 2);
   }
   bool busy() const { return this->pending_ > 0; }
   uint32_t frames_sent() const { return this->frames_; }
   uint32_t errors() const { return this->errors_; }
 
  protected:
-  struct Command {
-    uint8_t op;
-    int8_t step;
-  };
-  void queue_(uint8_t op, int8_t step);
+  void queue_(const Command *commands, int count);
   void task_();
   bool configure_();
   void transmit_(const Command &cmd);

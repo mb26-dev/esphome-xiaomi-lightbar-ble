@@ -2,7 +2,7 @@
 import esphome.codegen as cg
 from esphome.components import light
 import esphome.config_validation as cv
-from esphome.const import CONF_OUTPUT_ID
+from esphome.const import CONF_DEFAULT_TRANSITION_LENGTH, CONF_OUTPUT_ID
 
 from . import LightbarHub, ns
 
@@ -13,6 +13,10 @@ CONFIG_SCHEMA = light.RGB_LIGHT_SCHEMA.extend(
     {
         cv.GenerateID(CONF_OUTPUT_ID): cv.declare_id(LightbarLight),
         cv.GenerateID(CONF_HUB_ID): cv.use_id(LightbarHub),
+        # The lamp moves in 16 steps and every step needs a radio command, so no fading.
+        cv.Optional(
+            CONF_DEFAULT_TRANSITION_LENGTH, default="0s"
+        ): cv.positive_time_period_milliseconds,
     }
 )
 

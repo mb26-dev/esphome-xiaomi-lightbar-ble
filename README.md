@@ -61,7 +61,6 @@ light:
     id: bar
     output_id: bar_out
     name: None
-    default_transition_length: 0s
     gamma_correct: 1.0
     restore_mode: RESTORE_DEFAULT_ON
 ```
@@ -89,7 +88,7 @@ The dial sends 2 Mbit/s GFSK with about 500 kHz deviation. That is very close to
 
 1. The lamp frame is built as usual, with dial ID, counter and checksum.
 2. Bluetooth scrambles every packet with a known sequence (whitening). The component applies the same sequence first, so both cancel out and the plain lamp frame goes on air.
-3. A channel map restricts the extended advertising to channels 1 and 31.
+3. A channel map keeps the packets with the payload on channels 1 and 31. The short announcement before them uses the normal advertising channels.
 4. The lamp finds its sync word in the middle of the packet and ignores the rest.
 
 Only the controller is used, through standard HCI commands. There are no undocumented registers.

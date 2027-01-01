@@ -32,11 +32,21 @@ static void hci_can_send() {}
 static int hci_received(uint8_t *d, uint16_t n) {
   if (n < 7 || d[0] != 0x04)
     return 0;
-  if (d[1] == 0x0E && (d[4] | d[5] << 8) == hci_opcode) {  // command complete
-    hci_status = d[6];
-    xSemaphoreGive(hci_done);
-  } else if (d[1] == 0x0F && (d[5] | d[6] << 8) == hci_opcode) {  // command status
-    hci_status = d[3];
+  uint16_t opcode;
+  uint8_t status;
+  if (d[1] == 0x0E) {  // command complete
+    opcode = d[4] | d[5] << 8;
+    status = d[6];
+  } else if (d[1] == 0x0F) {  // command status
+    opcode = d[5] | d[6] << 8;
+    status = d[3];
+  } else {
+    return 0;
+  }
+  // Opcode 0 means nobody waits, so a late answer never counts for the next command.
+  if (opcode != 0 && hci_opcode.load() == opcode) {
+    hci_status = status;
+    hci_opcode = 0;
     xSemaphoreGive(hci_done);
   }
   return 0;
@@ -49,10 +59,15 @@ int LightbarHub::hci_(uint16_t opcode, const uint8_t *data, uint8_t len) {
     memcpy(buf + 4, data, len);
   for (int i = 0; i < 50 && !esp_vhci_host_check_send_available(); i++)
     vTaskDelay(1);
-  xSemaphoreTake(hci_done, 0);
-  hci_opcode = opcode;
-  esp_vhci_host_send_packet(buf, len + 4);
-  int status = xSemaphoreTake(hci_done, pdMS_TO_TICKS(1000)) ? (int) hci_status : -1;
+  int status = -1;
+  if (esp_vhci_host_check_send_available()) {
+    xSemaphoreTake(hci_done, 0);
+    hci_opcode = opcode;
+    esp_vhci_host_send_packet(buf, len + 4);
+    if (xSemaphoreTake(hci_done, pdMS_TO_TICKS(1000)))
+      status = hci_status;
+    hci_opcode = 0;
+  }
   if (status != 0) {
     this->errors_++;
     ESP_LOGW(TAG, "HCI command %04X failed: %d", opcode, status);
@@ -115,24 +130,35 @@ void LightbarHub::task_() {
   }
 }
 
-void LightbarHub::queue_(uint8_t op, int8_t step) {
+void LightbarHub::queue_(const Command *commands, int count) {
   if (this->commands_ == nullptr)
     return;
-  const Command cmd{op, step};
-  this->pending_++;
-  if (xQueueSend(this->commands_, &cmd, 0) != pdTRUE) {
-    this->pending_--;
+  // All or nothing: a level needs both of its frames.
+  if (uxQueueSpacesAvailable(this->commands_) < (UBaseType_t) count) {
     this->errors_++;
+    return;
+  }
+  for (int i = 0; i < count; i++) {
+    this->pending_++;
+    xQueueSend(this->commands_, &commands[i], 0);
   }
 }
 
 void LightbarHub::setup() {
   hci_done = xSemaphoreCreateBinary();
+  QueueHandle_t queue = xQueueCreate(16, sizeof(Command));
+  if (hci_done == nullptr || queue == nullptr) {
+    ESP_LOGE(TAG, "Not enough memory");
+    this->mark_failed();
+    return;
+  }
   esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
   esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
   esp_err_t err = esp_bt_controller_init(&cfg);
   if (err == ESP_OK)
     err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
+  if (err == ESP_OK)
+    err = esp_vhci_host_register_callback(&HCI_CALLBACKS);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Bluetooth controller: %s", esp_err_to_name(err));
     this->mark_failed();
@@ -140,10 +166,14 @@ void LightbarHub::setup() {
   }
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, ESP_PWR_LVL_P20);
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, ESP_PWR_LVL_P20);
-  esp_vhci_host_register_callback(&HCI_CALLBACKS);
   this->sequence_ = esp_random();
-  this->commands_ = xQueueCreate(16, sizeof(Command));
-  xTaskCreate([](void *arg) { static_cast<LightbarHub *>(arg)->task_(); }, "lightbar", 4096, this, 5, nullptr);
+  this->commands_ = queue;
+  if (xTaskCreate([](void *arg) { static_cast<LightbarHub *>(arg)->task_(); }, "lightbar", 4096, this, 5, nullptr) !=
+      pdPASS) {
+    ESP_LOGE(TAG, "Could not start the radio task");
+    this->commands_ = nullptr;
+    this->mark_failed();
+  }
 }
 
 void LightbarHub::dump_config() {
@@ -205,8 +235,10 @@ void LightbarLight::loop() {
 }
 
 void LightbarLight::sync_power() {
+  if (this->state_ == nullptr)
+    return;
   this->adopt_ = true;
-  this->state_->toggle().perform();
+  this->state_->toggle().set_transition_length(0).perform();
 }
 
 void LightbarLight::resend() {
@@ -229,6 +261,8 @@ void LightbarLight::step(int axis, int delta) {
   int brightness = this->want_.brightness, color = this->want_.color;
   int &value = axis == 0 ? brightness : color;
   value = std::clamp(value + delta, 0, MAX_LEVEL);
+  if (this->want_.on && brightness == this->want_.brightness && color == this->want_.color)
+    return;  // already at the end of the scale
   this->set_levels(brightness, color);
 }
 

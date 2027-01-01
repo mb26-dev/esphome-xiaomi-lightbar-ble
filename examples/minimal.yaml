@@ -36,7 +36,6 @@ light:
     id: bar
     output_id: bar_out
     name: None
-    default_transition_length: 0s
     gamma_correct: 1.0
     restore_mode: RESTORE_DEFAULT_ON
 

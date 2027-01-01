@@ -105,7 +105,10 @@ globals:
   - id: dim_up
     type: bool
     initial_value: "false"
-  - id: held
+  - id: held_a
+    type: bool
+    initial_value: "false"
+  - id: held_b
     type: bool
     initial_value: "false"
   - id: api_drops
@@ -212,7 +215,7 @@ binary_sensor:
       - script.stop: hold_a
       - if:
           condition:
-            lambda: return !id(held);
+            lambda: return !id(held_a);
           then:
             - light.toggle: bar
   - platform: gpio
@@ -228,7 +231,7 @@ binary_sensor:
       - script.stop: hold_b
       - if:
           condition:
-            lambda: return !id(held);
+            lambda: return !id(held_b);
           then:
             - lambda: id(axis) = 1 - id(axis);
 
@@ -247,10 +250,10 @@ script:
   - id: hold_a
     mode: restart
     then:
-      - lambda: id(held) = false;
+      - lambda: id(held_a) = false;
       - delay: 450ms
       - lambda: |-
-          id(held) = true;
+          id(held_a) = true;
           int level = id(axis) == 0 ? id(bar_out).brightness_level() : id(bar_out).color_level();
           id(dim_up) = level == 0 ? true : level == 15 ? false : !id(dim_up);
       - while:
@@ -264,9 +267,9 @@ script:
   - id: hold_b
     mode: restart
     then:
-      - lambda: id(held) = false;
+      - lambda: id(held_b) = false;
       - delay: 600ms
-      - lambda: id(held) = true;
+      - lambda: id(held_b) = true;
       - while:
           condition:
             binary_sensor.is_on: button_b

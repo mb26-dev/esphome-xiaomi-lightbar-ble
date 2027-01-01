@@ -30,7 +30,10 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(LightbarHub),
             cv.Required(CONF_REMOTE_ID): remote_id,
-            cv.Optional(CONF_SEND_TIME, default="240ms"): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_SEND_TIME, default="240ms"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(milliseconds=40)),
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on_esp32,
