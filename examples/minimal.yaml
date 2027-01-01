@@ -1,0 +1,55 @@
+# Light bar control for any ESP32-S3 board with at least 4 MB flash
+esphome:
+  name: xiaomi-lightbar
+  friendly_name: Monitor Light Bar
+
+esp32:
+  variant: esp32s3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://mb26-dev/esphome-xiaomi-lightbar-ble@main
+    components: [xiaomi_lightbar_ble]
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret lightbar_api_key
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: light          # required, Wi-Fi and Bluetooth share one radio
+
+xiaomi_lightbar_ble:
+  remote_id: !secret lightbar_remote_id
+
+light:
+  - platform: xiaomi_lightbar_ble
+    id: bar
+    output_id: bar_out
+    name: None
+    default_transition_length: 0s
+    gamma_correct: 1.0
+    restore_mode: RESTORE_DEFAULT_ON
+
+button:
+  # The lamp only knows "toggle". This corrects the shown state and sends nothing.
+  - platform: template
+    name: "Sync Power"
+    icon: mdi:sync
+    on_press:
+      - lambda: id(bar_out).sync_power();
+  # Sends brightness and color again, for example after the dial was used.
+  - platform: template
+    name: "Resend Levels"
+    icon: mdi:send
+    on_press:
+      - lambda: id(bar_out).resend();

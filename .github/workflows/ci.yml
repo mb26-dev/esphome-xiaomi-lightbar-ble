@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -v
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [minimal, m5stack-sticks3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install esphome==2026.12.3
+      - name: Build with the checked-out component
+        run: |
+          cd examples
+          sed -i 's#^  - source: github://.*#  - source: {type: local, path: ../components}#' ${{ matrix.example }}.yaml
+          printf 'wifi_ssid: "test"\nwifi_password: "test-only-1"\nlightbar_api_key: "%s"\nlightbar_remote_id: "ABCDEF"\n' "$(openssl rand -base64 32)" > secrets.yaml
+          esphome compile ${{ matrix.example }}.yaml

@@ -1,0 +1,452 @@
+# Xiaomi MJGJD01YL monitor light bar on M5Stack StickS3 (ESP32-S3-PICO-1-N8R8)
+#
+# The lamp commands travel inside BLE 5 advertising packets, so Wi-Fi and the
+# Home Assistant connection stay up.
+# The lamp sends nothing back: power, brightness and color are estimates.
+#
+# Button A (front): short = power, hold = dim the selected bar
+# Button B (side):  short = select brightness or color, hold = next scene
+
+substitutions:
+  device_name: xiaomi-lightbar
+  friendly_name: Monitor Light Bar
+  screen_timeout: 15s
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  compile_process_limit: 2
+  comment: "Xiaomi MJGJD01YL remote on M5Stack StickS3 (BLE, no reboot)"
+  on_boot:
+    - priority: 900
+      then:
+        # M5PM1 power chip: no idle sleep, GPIO2 high switches the LCD rail on
+        - lambda: |-
+            auto set_bit = [](uint8_t reg, uint8_t mask, bool on) {
+              uint8_t v = 0;
+              if (id(pmic).read_register(reg, &v, 1) != i2c::ERROR_OK) return;
+              v = on ? (v | mask) : (v & ~mask);
+              id(pmic).write_register(reg, &v, 1);
+            };
+            uint8_t zero = 0;
+            id(pmic).write_register(0x09, &zero, 1);
+            set_bit(0x16, 0x04, false);
+            set_bit(0x10, 0x04, true);
+            set_bit(0x13, 0x04, false);
+            set_bit(0x11, 0x04, true);
+    - priority: -100
+      then:
+        - script.execute: wake_screen
+
+esp32:
+  variant: esp32s3
+  flash_size: 8MB
+  cpu_frequency: 240MHZ
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://mb26-dev/esphome-xiaomi-lightbar-ble@main
+    components: [xiaomi_lightbar_ble]
+
+logger:
+  level: INFO
+
+api:
+  reboot_timeout: 0s              # the buttons keep working without Home Assistant
+  encryption:
+    key: !secret lightbar_api_key
+  on_client_disconnected:
+    - lambda: id(api_drops) += 1;
+
+ota:
+  - platform: esphome
+  - platform: web_server
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: light          # required while Bluetooth shares the radio
+  reboot_timeout: 0s
+
+web_server:
+  port: 80
+  version: 3
+  local: true
+
+xiaomi_lightbar_ble:
+  id: bar_hub
+  remote_id: !secret lightbar_remote_id
+  send_time: 240ms
+
+i2c:
+  sda: GPIO47
+  scl: GPIO48
+  frequency: 100kHz
+  scan: true
+
+i2c_device:
+  - id: pmic
+    address: 0x6E
+
+spi:
+  clk_pin: GPIO40
+  mosi_pin: GPIO39
+
+motion:
+  - platform: bmi270
+    id: imu
+    update_interval: 250ms
+
+globals:
+  - id: axis
+    type: int
+    initial_value: "0"
+  - id: dim_up
+    type: bool
+    initial_value: "false"
+  - id: held
+    type: bool
+    initial_value: "false"
+  - id: api_drops
+    type: uint32_t
+    initial_value: "0"
+  - id: last_accel
+    type: float[3]
+    restore_value: no
+  - id: ui_key
+    type: uint32_t
+    initial_value: "0xFFFFFFFF"
+
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO38
+    frequency: 5000Hz
+    min_power: 0.25
+    zero_means_zero: true
+
+light:
+  - platform: xiaomi_lightbar_ble
+    id: bar
+    output_id: bar_out
+    name: None
+    icon: mdi:wall-sconce-flat
+    default_transition_length: 0s
+    gamma_correct: 1.0
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: monochromatic
+    id: backlight
+    name: "Display"
+    output: backlight_pwm
+    gamma_correct: 1.0
+    default_transition_length: 250ms
+    restore_mode: ALWAYS_OFF
+    entity_category: config
+
+select:
+  - platform: template
+    id: scene
+    name: "Scene"
+    icon: mdi:palette
+    options: ["Custom", "Focus", "Reading", "Evening", "Night"]
+    update_interval: 1s
+    lambda: |-
+      static const int SCENES[4][2] = {{15, 9}, {11, 5}, {6, 1}, {1, 0}};
+      static const char *const NAMES[4] = {"Focus", "Reading", "Evening", "Night"};
+      const char *name = "Custom";
+      for (int i = 0; i < 4; i++)
+        if (id(bar_out).brightness_level() == SCENES[i][0] && id(bar_out).color_level() == SCENES[i][1]) name = NAMES[i];
+      if (id(scene).current_option() == name) return {};
+      return std::string(name);
+    set_action:
+      - lambda: |-
+          if (x == "Focus") id(bar_out).set_levels(15, 9);
+          if (x == "Reading") id(bar_out).set_levels(11, 5);
+          if (x == "Evening") id(bar_out).set_levels(6, 1);
+          if (x == "Night") id(bar_out).set_levels(1, 0);
+
+number:
+  - platform: template
+    name: "Send Time"
+    icon: mdi:timer-outline
+    entity_category: config
+    mode: box
+    min_value: 40
+    max_value: 600
+    step: 20
+    unit_of_measurement: ms
+    initial_value: 240
+    restore_value: true
+    optimistic: true
+    on_value:
+      - lambda: id(bar_hub).set_send_time((uint32_t) x);
+
+button:
+  - platform: template
+    name: "Sync Power"
+    icon: mdi:sync
+    on_press:
+      - lambda: id(bar_out).sync_power();
+  - platform: template
+    name: "Resend Levels"
+    icon: mdi:send
+    on_press:
+      - lambda: id(bar_out).resend();
+  - platform: restart
+    name: "Restart"
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: gpio
+    id: button_a
+    internal: true
+    pin: {number: GPIO11, inverted: true, mode: {input: true, pullup: true}}
+    filters:
+      - delayed_on_off: 15ms
+    on_press:
+      - script.execute: wake_screen
+      - script.execute: hold_a
+    on_release:
+      - script.stop: hold_a
+      - if:
+          condition:
+            lambda: return !id(held);
+          then:
+            - light.toggle: bar
+  - platform: gpio
+    id: button_b
+    internal: true
+    pin: {number: GPIO12, inverted: true, mode: {input: true, pullup: true}}
+    filters:
+      - delayed_on_off: 15ms
+    on_press:
+      - script.execute: wake_screen
+      - script.execute: hold_b
+    on_release:
+      - script.stop: hold_b
+      - if:
+          condition:
+            lambda: return !id(held);
+          then:
+            - lambda: id(axis) = 1 - id(axis);
+
+script:
+  - id: wake_screen
+    mode: restart
+    then:
+      - if:
+          condition:
+            light.is_off: backlight
+          then:
+            - light.turn_on: {id: backlight, brightness: 80%}
+      - delay: ${screen_timeout}
+      - light.turn_off: backlight
+
+  - id: hold_a
+    mode: restart
+    then:
+      - lambda: id(held) = false;
+      - delay: 450ms
+      - lambda: |-
+          id(held) = true;
+          int level = id(axis) == 0 ? id(bar_out).brightness_level() : id(bar_out).color_level();
+          id(dim_up) = level == 0 ? true : level == 15 ? false : !id(dim_up);
+      - while:
+          condition:
+            binary_sensor.is_on: button_a
+          then:
+            - lambda: 'id(bar_out).step(id(axis), id(dim_up) ? 1 : -1);'
+            - script.execute: wake_screen
+            - delay: 320ms
+
+  - id: hold_b
+    mode: restart
+    then:
+      - lambda: id(held) = false;
+      - delay: 600ms
+      - lambda: id(held) = true;
+      - while:
+          condition:
+            binary_sensor.is_on: button_b
+          then:
+            - lambda: |-
+                static int next = 0;
+                static const int SCENES[4][2] = {{15, 9}, {11, 5}, {6, 1}, {1, 0}};
+                id(bar_out).set_levels(SCENES[next][0], SCENES[next][1]);
+                next = (next + 1) % 4;
+            - script.execute: wake_screen
+            - delay: 1500ms
+
+  - id: draw
+    mode: restart
+    then:
+      - lvgl.label.update:
+          id: l_state
+          text: !lambda 'return std::string(id(bar_out).is_on() ? "ON" : "OFF");'
+          text_color: !lambda 'return lv_color_hex(id(bar_out).is_on() ? 0xFFD700 : 0x8A8A8A);'
+      - lvgl.label.update:
+          id: l_bri
+          text_color: !lambda 'return lv_color_hex(id(axis) == 0 ? 0xFFD700 : 0xB8B8B8);'
+      - lvgl.label.update:
+          id: l_col
+          text_color: !lambda 'return lv_color_hex(id(axis) == 1 ? 0xFFD700 : 0xB8B8B8);'
+      - lvgl.label.update:
+          id: l_bri_v
+          text: !lambda 'return str_sprintf("%d %%", (id(bar_out).brightness_level() * 100 + 7) / 15);'
+      - lvgl.bar.update:
+          id: b_bri
+          value: !lambda 'return id(bar_out).brightness_level();'
+      - lvgl.label.update:
+          id: l_col_v
+          text: !lambda 'return str_sprintf("%d K", (2700 + id(bar_out).color_level() * 3800 / 15 + 50) / 100 * 100);'
+      - lvgl.obj.update:
+          id: o_knob
+          x: !lambda 'return 10 + id(bar_out).color_level() * 213 / 15;'
+      - lvgl.label.update:
+          id: l_scene
+          text: !lambda 'return std::string(id(scene).current_option().c_str());'
+      - lvgl.label.update:
+          id: l_info
+          text: !lambda 'return std::string(id(bar_hub).busy() ? "Sending" : api::global_api_server->is_connected() ? "Estimated" : "No HA");'
+
+sensor:
+  # Pick-up detection: a jump in any axis wakes the display
+  - platform: motion
+    type: acceleration_x
+    motion_id: imu
+    id: accel_x
+    internal: true
+    on_raw_value:
+      - lambda: |-
+          if (std::abs(x - id(last_accel)[0]) > 0.15f) id(wake_screen).execute();
+          id(last_accel)[0] = x;
+  - platform: motion
+    type: acceleration_y
+    motion_id: imu
+    id: accel_y
+    internal: true
+    on_raw_value:
+      - lambda: |-
+          if (std::abs(x - id(last_accel)[1]) > 0.15f) id(wake_screen).execute();
+          id(last_accel)[1] = x;
+  - platform: motion
+    type: acceleration_z
+    motion_id: imu
+    id: accel_z
+    internal: true
+    on_raw_value:
+      - lambda: |-
+          if (std::abs(x - id(last_accel)[2]) > 0.15f) id(wake_screen).execute();
+          id(last_accel)[2] = x;
+
+  - platform: template
+    name: "Frames Sent"
+    icon: mdi:broadcast
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(bar_hub).frames_sent();
+  - platform: template
+    name: "Radio Errors"
+    icon: mdi:alert-circle-outline
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(bar_hub).errors();
+  - platform: template
+    name: "API Disconnects"
+    icon: mdi:lan-disconnect
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(api_drops);
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    entity_category: diagnostic
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+    entity_category: diagnostic
+
+display:
+  - platform: mipi_spi
+    id: lcd
+    model: T-DISPLAY              # same panel: 135x240, offsets 52/40, inverted
+    cs_pin: GPIO41
+    dc_pin: GPIO45
+    reset_pin: GPIO21
+    auto_clear_enabled: false
+    update_interval: never
+
+interval:
+  - interval: 150ms
+    then:
+      - lambda: |-
+          // Redraw only when something visible changed
+          uint32_t key = id(bar_out).is_on() | id(bar_out).brightness_level() << 1 | id(bar_out).color_level() << 5 |
+                         id(axis) << 9 | (id(bar_hub).busy() ? 1 : 0) << 10 | id(scene).active_index().value_or(0) << 11 |
+                         (api::global_api_server->is_connected() ? 1 : 0) << 14;
+          if (key == id(ui_key)) return;
+          id(ui_key) = key;
+          id(draw).execute();
+
+lvgl:
+  displays: lcd
+  rotation: 90
+  buffer_size: 25%
+  theme:
+    label:
+      text_font: montserrat_14
+      text_color: 0xB8B8B8
+  pages:
+    - id: main_page
+      bg_color: 0x0C0C0C
+      bg_opa: cover
+      scrollbar_mode: "off"
+      widgets:
+        - label: {id: l_title, x: 10, y: 7, text: "LIGHT BAR", text_color: 0xFFD700}
+        - label: {id: l_state, align: top_right, x: -10, y: 7, text: "ON", text_color: 0xFFD700}
+        - label: {id: l_bri, x: 10, y: 35, text: "Brightness"}
+        - label: {id: l_bri_v, align: top_right, x: -10, y: 30, text: "100 %", text_font: montserrat_20, text_color: 0xFFFFFF}
+        - bar:
+            id: b_bri
+            x: 10
+            y: 56
+            width: 220
+            height: 9
+            min_value: 0
+            max_value: 15
+            radius: 4
+            bg_color: 0x2A2A2A
+            bg_opa: cover
+            indicator: {bg_color: 0xFFD700, bg_opa: cover, radius: 4}
+        - label: {id: l_col, x: 10, y: 76, text: "Color"}
+        - label: {id: l_col_v, align: top_right, x: -10, y: 71, text: "2700 K", text_font: montserrat_20, text_color: 0xFFFFFF}
+        - obj:
+            x: 10
+            y: 97
+            width: 220
+            height: 9
+            radius: 4
+            border_width: 0
+            pad_all: 0
+            bg_color: 0xFF9A3C
+            bg_grad_color: 0xBFD9FF
+            bg_grad_dir: HOR
+            bg_opa: cover
+        - obj:
+            id: o_knob
+            x: 10
+            y: 94
+            width: 7
+            height: 15
+            radius: 3
+            pad_all: 0
+            bg_color: 0xFFFFFF
+            bg_opa: cover
+            border_width: 1
+            border_color: 0x0C0C0C
+        - label: {id: l_scene, x: 10, y: 114, text: "Custom"}
+        - label: {id: l_info, align: top_right, x: -10, y: 114, text: "Estimated", text_color: 0x8A8A8A}
