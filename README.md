@@ -8,6 +8,8 @@ Control the Xiaomi Mi Computer Monitor Light Bar (MJGJD01YL) from Home Assistant
 
 The original dial keeps working.
 
+<img src="images/sticks3-and-dial.jpg" width="420" alt="M5Stack StickS3 showing brightness, color and scene of the light bar, next to the original dial">
+
 ## Why another one
 
 [cepheiden/esphome-xiaomi-lightbar](https://github.com/cepheiden/esphome-xiaomi-lightbar) showed that an ESP32-S3 can talk to this lamp with its own radio. It takes the radio away from Wi-Fi for that and restarts the chip after each batch of commands, so the board is offline for about 3 to 4 seconds.
